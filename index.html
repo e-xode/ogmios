@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dictée</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 16px/1.5 system-ui, sans-serif; max-width: 46rem; margin: 2rem auto; padding: 0 1rem; }
+  button { font: inherit; padding: .7rem 1.2rem; cursor: pointer; }
+  #rec.on { background: #c62828; color: #fff; }
+  textarea { box-sizing: border-box; width: 100%; height: 16rem; margin: 1rem 0; font: inherit; padding: .6rem; }
+  #state { opacity: .7; }
+</style>
+</head>
+<body>
+<h1>Dictée</h1>
+<p><button id="rec">Dicter (Espace)</button> <button id="copy">Copier</button> <button id="clear">Effacer</button></p>
+<p id="state">Prêt.</p>
+<textarea id="text" spellcheck="true" lang="fr"></textarea>
+<p>Chaque dictée s'ajoute au texte et le tout est copié dans le presse-papiers. Rien n'est conservé sur le serveur.</p>
+<script>
+const $ = (id) => document.getElementById(id)
+let recorder = null
+
+async function copy() {
+  try { await navigator.clipboard.writeText($('text').value); return true } catch { return false }
+}
+
+function apiKey() {
+  let key = localStorage.getItem('parakeet-key')
+  if (!key) {
+    key = (prompt('Clé API Parakeet') || '').trim()
+    if (key) localStorage.setItem('parakeet-key', key)
+  }
+  return key
+}
+
+async function send(blob) {
+  $('state').textContent = 'Transcription…'
+  try {
+    const form = new FormData()
+    form.append('file', blob, 'dictee')
+    const res = await fetch('/v1/audio/transcriptions', { method: 'POST', headers: { Authorization: `Bearer ${apiKey()}` }, body: form })
+    const data = await res.json()
+    if (res.status === 401) localStorage.removeItem('parakeet-key')
+    if (!res.ok) throw new Error(data.error.message)
+    if (data.text) $('text').value = ($('text').value + ' ' + data.text).trim()
+    const copied = await copy()
+    $('state').textContent = `${data.audio_s} s d'audio transcrites en ${data.proc_s} s. ${copied ? 'Copié.' : 'Copie refusée : bouton Copier.'}`
+  } catch (error) {
+    $('state').textContent = 'Échec : ' + error.message
+  }
+}
+
+async function toggle() {
+  if (recorder) { recorder.stop(); return }
+  let stream
+  try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }) }
+  catch (error) { $('state').textContent = 'Micro inaccessible : ' + error.message; return }
+  const parts = []
+  recorder = new MediaRecorder(stream)
+  recorder.ondataavailable = (event) => parts.push(event.data)
+  recorder.onstop = () => {
+    stream.getTracks().forEach((track) => track.stop())
+    const type = recorder.mimeType
+    recorder = null
+    $('rec').classList.remove('on')
+    $('rec').textContent = 'Dicter (Espace)'
+    send(new Blob(parts, { type }))
+  }
+  recorder.start()
+  $('rec').classList.add('on')
+  $('rec').textContent = 'Arrêter (Espace)'
+  $('state').textContent = 'Enregistrement…'
+}
+
+$('rec').onclick = () => { $('rec').blur(); toggle() }
+$('copy').onclick = async () => { $('state').textContent = (await copy()) ? 'Copié.' : 'Copie refusée par le navigateur.' }
+$('clear').onclick = () => { $('text').value = ''; $('state').textContent = 'Prêt.' }
+document.addEventListener('keydown', (event) => {
+  if (event.code !== 'Space' || event.repeat || ['TEXTAREA', 'BUTTON'].includes(event.target.tagName)) return
+  event.preventDefault()
+  toggle()
+})
+</script>
+</body>
+</html>

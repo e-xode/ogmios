@@ -1,0 +1,4 @@
+pocket-tts==4.0.1
+# tokenizers 1.0 removed get_vocab_size, which pocket-tts 4.0.1 calls.
+tokenizers==0.23.3
+num2words==0.5.14
