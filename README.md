@@ -1,4 +1,7 @@
-# voice-server
+# Ogmios
+
+Named after the Gaulish god of eloquence, drawn with fine chains running from his tongue to the ears of those who
+listen to him.
 
 Self-hosted speech service on CPU: dictation (speech to text) and read-aloud (text to speech), behind the same
 routes as the OpenAI audio API. No GPU, no call to a third party at run time, no audio or text kept or logged.
@@ -7,9 +10,9 @@ routes as the OpenAI audio API. No GPU, no call to a third party at run time, no
 
 ```sh
 export API_KEY=$(openssl rand -hex 32)
-docker run -d --name voice-server --restart unless-stopped -e API_KEY \
+docker run -d --name ogmios --restart unless-stopped -e API_KEY \
   --read-only --tmpfs /tmp:size=256m --cap-drop ALL --security-opt no-new-privileges \
-  -p 127.0.0.1:3014:3014 ghcr.io/e-xode/voice-server:latest
+  -p 127.0.0.1:3014:3014 ghcr.io/e-xode/ogmios:latest
 ```
 
 The service speaks plain HTTP: put a TLS reverse proxy in front of it before exposing it. The Bearer key is its
