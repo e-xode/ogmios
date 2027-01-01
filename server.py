@@ -1,4 +1,4 @@
-"""Minimal speech HTTP service: transcription (Parakeet TDT 0.6b v3, Canary 1B v2 or Cohere Transcribe) and speech
+"""Minimal speech HTTP service: transcription (Canary 1B v2, and optionally Parakeet TDT 0.6b v3 or Cohere Transcribe) and speech
 synthesis (Kyutai Pocket TTS, French and English).
 
 OpenAI-compatible (POST /v1/audio/transcriptions, POST /v1/audio/speech, GET /v1/models), Bearer key from API_KEY.
@@ -46,7 +46,11 @@ ENGINES = {
     "cohere": ("nemo-conformer-aed", "/app/model-cohere", "cohere-transcribe-03-2026", "cohere"),
     "canary": ("nemo-canary-1b-v2", "/app/model-canary", "canary-1b-v2", "nvidia"),
 }
-DEFAULT_ENGINE = os.environ.get("STT_ENGINE", "parakeet")
+# An image carries only some of the models.
+ENGINES = {engine: spec for engine, spec in ENGINES.items() if Path(spec[1]).is_dir()}
+DEFAULT_ENGINE = os.environ.get("STT_ENGINE", "canary")
+if DEFAULT_ENGINE not in ENGINES:
+    raise SystemExit(f"STT_ENGINE {DEFAULT_ENGINE!r} is not in this image, which has: {', '.join(ENGINES)}")
 TRANSCRIPTION_MODELS = {model_id: engine for engine, (_, _, model_id, _) in ENGINES.items()}
 # Speech: language -> (package config, model id, voice).
 SPEECH = {

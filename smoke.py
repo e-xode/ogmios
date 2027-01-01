@@ -1,5 +1,5 @@
-"""Run inside a started container: reads French and English sentences aloud, then has every dictation model write
-them back."""
+"""Run inside a started container: reads French and English sentences aloud, then has every dictation model of the
+image write them back."""
 import json
 import os
 import urllib.error
@@ -41,7 +41,7 @@ except urllib.error.HTTPError as error:
 
 models = [m["id"] for m in json.loads(call("models"))["data"]]
 dictation = [m for m in models if not m.startswith("pocket-tts")]
-assert len(dictation) == 3 and len(models) == 5, models
+assert "canary-1b-v2" in dictation and len(models) == len(dictation) + 2, models
 
 spoken = {
     language: call("audio/speech", json.dumps({"input": text}).encode(), {**KEY, "Content-Type": "application/json"})
