@@ -55,6 +55,24 @@ docker build --build-arg PARAKEET=1 --build-arg COHERE=1 -t ogmios .
 
 One dictation model is held in memory at a time; asking for another one by name loads it in its place.
 
+## Development
+
+| Path | What it holds |
+| --- | --- |
+| `src/` | the service: `server.py`, `spoken.py` (language and French numbers), `index.html` |
+| `scripts/` | build-time downloads of the model weights, at pinned revisions |
+| `tests/` | `smoke.py`, run inside a started container |
+
+Build the image and try it, as the CI does:
+
+```sh
+docker build -t ogmios:check .
+docker run -d --name ogmios-check --network none -e API_KEY="$(openssl rand -hex 32)" ogmios:check
+docker logs -f ogmios-check                              # wait for "ready on", then Ctrl-C
+docker exec -i ogmios-check python - < tests/smoke.py
+docker rm -f ogmios-check
+```
+
 ## Models, voices and licences
 
 The code is MIT. The image also carries model weights, each under its own licence, fetched at pinned revisions.

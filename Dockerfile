@@ -17,14 +17,14 @@ WORKDIR /app
 # Canary is always there; add the other dictation models with --build-arg PARAKEET=1 or COHERE=1.
 ARG PARAKEET=0
 ARG COHERE=0
-COPY fetch_canary.py fetch_model.py fetch_cohere.py ./
+COPY scripts/fetch_canary.py scripts/fetch_model.py scripts/fetch_cohere.py ./
 RUN python fetch_canary.py && rm -rf /root/.cache /app/model-canary/.cache
 RUN if [ "$PARAKEET" = 1 ]; then python fetch_model.py && rm -rf /root/.cache /app/model/.cache; fi
 RUN if [ "$COHERE" = 1 ]; then python fetch_cohere.py && rm -rf /root/.cache /app/model-cohere/.cache; fi
 ENV HF_HOME=/app/hf HF_HUB_DISABLE_TELEMETRY=1
-COPY fetch_pocket.py .
+COPY scripts/fetch_pocket.py .
 RUN python fetch_pocket.py && rm -rf /root/.cache
-COPY server.py spoken.py index.html ./
+COPY src/server.py src/spoken.py src/index.html ./
 # onnxruntime sends usage telemetry to Microsoft unless told not to.
 ENV HF_HUB_OFFLINE=1 ORT_DISABLE_TELEMETRY=1 PYTHONDONTWRITEBYTECODE=1
 USER 1000:1000
