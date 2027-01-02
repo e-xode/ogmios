@@ -2,6 +2,21 @@
 
 The format follows [Keep a Changelog](https://keepachangelog.com/). The version is the git tag.
 
+## [1.3.0] - 2027-01-02
+
+### Added
+
+- `stream_format: "audio"` on `POST /v1/audio/speech` sends the sound while it is made.
+- `Server-Timing` on both audio routes, readable by browser apps; the log gives waiting and decoding times.
+
+### Changed
+
+- A 16 kHz mono 16-bit WAV is read without ffmpeg, which shortens short dictations by about a tenth of a second.
+
+### Fixed
+
+- An error met after a client has left is logged by its type only: its message could quote the text being read.
+
 ## [1.2.0] - 2027-01-02
 
 ### Removed

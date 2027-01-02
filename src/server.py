@@ -9,10 +9,15 @@ import ctypes
 import gc
 import hmac
 import io
+import itertools
 import json
 import logging
 import os
+import queue
+import select
+import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -73,6 +78,11 @@ FORMATS = {
     "wav": (None, "audio/wav"),
     "pcm": (None, "audio/pcm"),
 }
+# What a streamed answer adds: no header to rewrite at the end, and pages short enough to be played on arrival.
+STREAMED = {"mp3": ["-write_xing", "0"], "opus": ["-page_duration", "20000"]}
+# A streamed answer lasts as long as its client takes to read it: both how long and how many at once are limited.
+STREAM_MAX_S = 600
+streams = threading.BoundedSemaphore(4)
 # Cohere and Canary do not detect the language: the client's "language" field, else this default.
 LANGUAGE = os.environ.get("STT_LANGUAGE", "fr")
 LANGUAGES = {
@@ -122,8 +132,27 @@ busy = threading.Lock()
 PAGE = (Path(__file__).parent / "index.html").read_bytes()
 
 
+def wav_header(rate, riff_size, data_size):
+    """The 44 bytes in front of 16-bit mono samples."""
+    return struct.pack(
+        "<4sI8sIHHIIHH4sI", b"RIFF", riff_size, b"WAVEfmt ", 16, 1, 1, rate, rate * 2, 2, 16, b"data", data_size
+    )
+
+
+def plain_wav(blob):
+    """Samples of a WAV that already is what the models take, else None. Only the plain header with true sizes counts:
+    ffmpeg judges everything else."""
+    size = len(blob) - 44
+    if size <= 0 or size % 2 or not blob.startswith(wav_header(RATE, size + 36, size)):
+        return None
+    return np.frombuffer(blob, dtype="<i2", offset=44).astype(np.float32) / 32768.0
+
+
 def decode(blob):
-    """Any browser or file format to 16 kHz mono float32, through ffmpeg."""
+    """Any browser or file format to 16 kHz mono float32, through ffmpeg unless it already is that."""
+    wave = plain_wav(blob)
+    if wave is not None:
+        return wave
     with tempfile.NamedTemporaryFile() as source:
         source.write(blob)
         source.flush()
@@ -188,15 +217,22 @@ def reading_language(model, voice, text):
     return code if code in SPEECH else "fr"
 
 
+def pcm16(audio):
+    return (audio.clamp(-1, 1).numpy() * 32767).astype(np.int16).tobytes()
+
+
+def tempo(speed):
+    # atempo goes no lower than 0.5: two steps reach the 0.25 of the API.
+    return ["-af", f"atempo={speed}" if speed >= 0.5 else f"atempo=0.5,atempo={speed * 2}"]
+
+
 def synthesize(code, text, kind, speed):
     """Text to (seconds of audio, file in the asked format)."""
     tts, state = readers[code]
     audio = tts.generate_audio(state, spoken(text) if code == "fr" else text)
-    pcm = (audio.clamp(-1, 1).numpy() * 32767).astype(np.int16).tobytes()
+    pcm = pcm16(audio)
     if speed != 1:
-        # atempo goes no lower than 0.5: two steps reach the 0.25 of the API.
-        tempo = f"atempo={speed}" if speed >= 0.5 else f"atempo=0.5,atempo={speed * 2}"
-        pcm = ffmpeg_pcm(pcm, ["-af", tempo, "-f", "s16le"])
+        pcm = ffmpeg_pcm(pcm, [*tempo(speed), "-f", "s16le"])
     seconds = len(pcm) / 2 / SPEECH_RATE
     if kind == "pcm":
         return seconds, pcm
@@ -209,6 +245,97 @@ def synthesize(code, text, kind, speed):
             out.writeframes(pcm)
         return seconds, target.getvalue()
     return seconds, ffmpeg_pcm(pcm, FORMATS[kind][0])
+
+
+def frames(code, text, stop, took):
+    """16-bit sound as the model makes it. A thread of its own holds the lock, so that a slow client does not keep the
+    voice from the others."""
+    made = queue.SimpleQueue()
+
+    def make():
+        asked = time.monotonic()
+        size = 0
+        try:
+            with speaking:
+                began = time.monotonic()
+                took["queue"] = began - asked
+                tts, state = readers[code]
+                # Once stopped, the loop still runs to its end: leaving it would free the lock while the model works.
+                try:
+                    for audio in tts.generate_audio_stream(state, spoken(text) if code == "fr" else text, stop=stop):
+                        took.setdefault("first", time.monotonic() - began)
+                        size += audio.shape[0]
+                        made.put(pcm16(audio))
+                except Exception:
+                    stop.set()  # before the lock goes to the next reading
+                    raise
+                spent = time.monotonic() - began
+            if not size and not stop.is_set():
+                raise RuntimeError("no sound")
+            print(
+                f"streamed language={code} chars={len(text)} audio_s={size / SPEECH_RATE:.1f} "
+                f"queue_s={took['queue']:.2f} first_s={took.get('first', 0):.2f} proc_s={spent:.2f} stopped={stop.is_set()}",
+                flush=True,
+            )
+            made.put(None)
+        except Exception as error:  # the message may quote the text: only its type is printed
+            stop.set()
+            print(f"synthesis failed: {type(error).__name__}", flush=True)
+            made.put(error)
+
+    threading.Thread(target=make, daemon=True).start()
+    while (item := made.get()) is not None:
+        if isinstance(item, Exception):
+            raise item
+        yield item
+
+
+def encoded(pcm, arguments):
+    """Sound through ffmpeg while it is made. Raises at the end if the sound or the encoder failed."""
+    source = ["-probesize", "32", "-analyzeduration", "0", "-f", "s16le", "-ar", str(SPEECH_RATE), "-ac", "1", "-i", "pipe:0"]
+    encoder = subprocess.Popen(
+        ["ffmpeg", "-v", "error", *source, *arguments, "-flush_packets", "1", "pipe:1"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    failures = []
+
+    def feed():
+        try:
+            with encoder.stdin:
+                for data in pcm:
+                    encoder.stdin.write(data)
+                    encoder.stdin.flush()
+        except Exception as error:
+            failures.append(error)
+
+    try:
+        feeder = threading.Thread(target=feed, daemon=True)
+        feeder.start()
+        # poll, unlike select, takes any descriptor number.
+        ready = select.poll()
+        ready.register(encoder.stdout, select.POLLIN)
+        while True:
+            if not ready.poll(60_000):
+                raise TimeoutError
+            data = os.read(encoder.stdout.fileno(), 65536)
+            if not data:
+                break
+            yield data
+        feeder.join(60)
+        if failures:
+            raise failures[0]
+        if encoder.wait(60):
+            raise subprocess.CalledProcessError(encoder.returncode, "ffmpeg")
+    finally:
+        encoder.kill()
+        encoder.wait()
+        encoder.stdout.close()
+
+
+def timing(**seconds):
+    return ", ".join(f"{name};dur={value * 1000:.1f}" for name, value in seconds.items())
 
 
 def form_fields(content_type, body):
@@ -224,10 +351,12 @@ def form_fields(content_type, body):
 
 class Handler(BaseHTTPRequestHandler):
     timeout = 60  # a silent or trickling client does not keep its thread forever
+    disable_nagle_algorithm = True  # small pieces of sound leave at once
 
     def cors(self):
         # Dictation apps call from their own window; the Bearer key is the only credential, never a cookie.
         self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Expose-Headers", "Server-Timing")
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -237,13 +366,15 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
-    def reply(self, status, body, kind="application/json"):
+    def reply(self, status, body, kind="application/json", took=None):
         if not isinstance(body, bytes):
             body = json.dumps(body, ensure_ascii=False).encode()
         self.send_response(status)
         self.send_header("Content-Type", kind if kind.startswith("audio/") else f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if took:
+            self.send_header("Server-Timing", timing(**took))
         self.cors()
         self.end_headers()
         self.wfile.write(body)
@@ -293,11 +424,13 @@ class Handler(BaseHTTPRequestHandler):
         fields = form_fields(self.headers.get("Content-Type", ""), body)
         if not fields.get("file"):
             return self.fail(400, "multipart field 'file' is missing")
+        received = time.monotonic()
         try:
             wave = decode(fields["file"])
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
             return self.fail(400, "unreadable audio")
         asked = (fields.get("model") or b"").decode("latin-1").strip()
+        decoded = time.monotonic()
         with busy:
             began = time.monotonic()
             use(TRANSCRIPTION_MODELS.get(asked, DEFAULT_ENGINE))
@@ -305,10 +438,15 @@ class Handler(BaseHTTPRequestHandler):
             text = transcribe(wave, (fields.get("language") or b"").decode("latin-1").strip().lower())
             spent = time.monotonic() - began
         seconds = len(wave) / RATE
-        print(f"transcribed engine={engine} audio_s={seconds:.1f} proc_s={spent:.2f}", flush=True)
+        took = {"decode": decoded - received, "queue": began - decoded, "model": spent}
+        print(
+            f"transcribed engine={engine} audio_s={seconds:.1f} decode_s={took['decode']:.3f} "
+            f"queue_s={took['queue']:.2f} proc_s={spent:.2f}",
+            flush=True,
+        )
         if fields.get("response_format") == b"text":
-            return self.reply(200, text.encode(), "text/plain")
-        self.reply(200, {"text": text, "audio_s": round(seconds, 1), "proc_s": round(spent, 2)})
+            return self.reply(200, text.encode(), "text/plain", took)
+        self.reply(200, {"text": text, "audio_s": round(seconds, 1), "proc_s": round(spent, 2)}, took=took)
 
     def speech(self, body):
         # Any "model" and "voice" are accepted: an unknown one (tts-1, alloy) leaves the choice to the text.
@@ -319,12 +457,22 @@ class Handler(BaseHTTPRequestHandler):
             content_type = FORMATS[kind][1]
             speed = float(fields.get("speed") or 1)
             model_name, voice_name = fields.get("model"), fields.get("voice")
+            stream_format = fields.get("stream_format")
         except (ValueError, KeyError, TypeError, AttributeError):
             return self.fail(400, "expected JSON with 'input', a known 'response_format' and a numeric 'speed'")
         if not text or not 0.25 <= speed <= 4:
             return self.fail(400, "'input' is empty or 'speed' is outside 0.25 to 4")
         if len(text) > MAX_INPUT_CHARS:
             return self.fail(413, f"'input' is longer than {MAX_INPUT_CHARS} characters")
+        # Any other value gets the whole file, as before the field was read.
+        # So does one that finds every stream taken.
+        if stream_format == "audio" and streams.acquire(blocking=False):
+            try:
+                return self.stream(reading_language(model_name, voice_name, text), text, kind, speed)
+            finally:
+                streams.release()
+        asked = time.monotonic()
+        audio = None
         try:
             with speaking:
                 began = time.monotonic()
@@ -333,13 +481,72 @@ class Handler(BaseHTTPRequestHandler):
                 spent = time.monotonic() - began
         except Exception as error:  # the message may quote the text: only its type is printed
             print(f"synthesis failed: {type(error).__name__}", flush=True)
+        # Answered outside the handler: a failing write would print the error above, message included, with its own.
+        if audio is None:
             return self.fail(500, "synthesis failed")
-        print(f"synthesized language={code} chars={len(text)} audio_s={seconds:.1f} proc_s={spent:.2f}", flush=True)
-        self.reply(200, audio, content_type)
+        waited = began - asked
+        print(
+            f"synthesized language={code} chars={len(text)} audio_s={seconds:.1f} queue_s={waited:.2f} proc_s={spent:.2f}",
+            flush=True,
+        )
+        self.reply(200, audio, content_type, {"queue": waited, "model": spent})
+
+    def stream(self, code, text, kind, speed):
+        stop, took = threading.Event(), {}
+        pcm = frames(code, text, stop, took)
+        first = None
+        try:
+            first = next(pcm)  # until there is sound, a failure can still be a plain error
+        except Exception:  # its type is already printed
+            pass
+        if first is None:
+            return self.fail(500, "synthesis failed")
+        deadline = time.monotonic() + STREAM_MAX_S  # waiting for the voice is not the client's doing
+        waits = timing(queue=took["queue"], first=took["first"])
+        pcm = itertools.chain([first], pcm)
+        arguments = tempo(speed) if speed != 1 else []
+        if FORMATS[kind][0]:
+            arguments += STREAMED.get(kind, []) + FORMATS[kind][0]
+        elif arguments:
+            arguments += ["-f", "s16le"]
+        sound = encoded(pcm, arguments) if arguments else (data for data in pcm)
+        # A missing last chunk tells the client that the sound was cut; HTTP/1.0 has no such sign.
+        chunked = self.request_version == "HTTP/1.1"
+        try:
+            if chunked:
+                self.protocol_version = "HTTP/1.1"  # of this answer only: the connection still closes after it
+            self.send_response(200)
+            self.send_header("Content-Type", FORMATS[kind][1])
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.send_header("Server-Timing", waits)
+            if chunked:
+                self.send_header("Transfer-Encoding", "chunked")
+            self.send_header("Connection", "close")
+            self.cors()
+            self.end_headers()
+            header = [wav_header(SPEECH_RATE, 0xFFFFFFFF, 0xFFFFFFFF)] if kind == "wav" else []
+            for data in filter(None, itertools.chain(header, sound)):
+                if time.monotonic() > deadline:
+                    raise TimeoutError
+                self.wfile.write(b"%x\r\n%b\r\n" % (len(data), data) if chunked else data)
+            if chunked:
+                self.wfile.write(b"0\r\n\r\n")
+        except Exception as error:  # the client left, or the sound failed: too late for a status
+            print(f"stream cut: {type(error).__name__}", flush=True)
+        finally:
+            stop.set()
+            sound.close()
 
     def log_message(self, *args):
         pass
 
 
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # The default prints the whole traceback, and a library message may quote the text.
+        print(f"request failed: {sys.exc_info()[0].__name__}", flush=True)
+
+
 print(f"{loaded} and {', '.join(m for _, m, _ in SPEECH.values())} ready on :{PORT}, threads={THREADS}+{TTS_THREADS}", flush=True)
-ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+Server(("0.0.0.0", PORT), Handler).serve_forever()
