@@ -1,5 +1,5 @@
 """Minimal speech HTTP service: transcription (Canary 1B v2, and optionally Parakeet TDT 0.6b v3 or Cohere Transcribe) and speech
-synthesis (Kyutai Pocket TTS, French and English).
+synthesis (Kyutai Pocket TTS, French, and optionally English).
 
 OpenAI-compatible (POST /v1/audio/transcriptions, POST /v1/audio/speech, GET /v1/models), Bearer key from API_KEY.
 A request may name a model; an absent or unknown name means the default one.
@@ -56,6 +56,13 @@ TRANSCRIPTION_MODELS = {model_id: engine for engine, (_, _, model_id, _) in ENGI
 SPEECH = {
     "fr": ("french", "pocket-tts-french", "estelle"),
     "en": ("english", "pocket-tts-english", "alba"),
+}
+# An image carries only some of the voices; French is always there.
+HUB = Path(os.environ.get("HF_HOME", "/app/hf"))
+SPEECH = {
+    code: spec
+    for code, spec in SPEECH.items()
+    if code == "fr" or any(HUB.rglob(f"languages/{spec[0]}/model.safetensors"))
 }
 # OpenAI response_format: ffmpeg output arguments (None: written here) and content type.
 FORMATS = {
@@ -172,11 +179,13 @@ def ffmpeg_pcm(pcm, arguments):
 
 
 def reading_language(model, voice, text):
-    """The one the request names by its model or voice, else the one of the text, as OpenAI voices do."""
+    """The one the request names by its model or voice, else the one of the text, as OpenAI voices do. French where
+    the image has no voice for it."""
     for code, (_, model_id, name) in SPEECH.items():
         if model == model_id or voice == name:
             return code
-    return language(text)
+    code = language(text)
+    return code if code in SPEECH else "fr"
 
 
 def synthesize(code, text, kind, speed):
