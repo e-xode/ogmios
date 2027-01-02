@@ -1,4 +1,6 @@
-# Ogmios
+<h1 align="center">
+  <img src="docs/images/ogmios.webp" width="640" alt="Ogmios">
+</h1>
 
 Named after the Gaulish god of eloquence, drawn with fine chains running from his tongue to the ears of those who
 listen to him.
