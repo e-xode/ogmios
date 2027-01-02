@@ -25,7 +25,7 @@ only protection, so limit or ban repeated refused requests at the proxy.
 | Route | What it does |
 | --- | --- |
 | `POST /v1/audio/transcriptions` | multipart `file`, optional `model`, `language`, `response_format=text` |
-| `POST /v1/audio/speech` | JSON `input`, optional `model`, `voice`, `response_format`, `speed` |
+| `POST /v1/audio/speech` | JSON `input`, optional `model`, `voice`, `response_format`, `speed`, `stream_format` |
 | `GET /v1/models` | the models below |
 | `GET /` | a small dictation page |
 | `GET /healthz` | health check, no key |
@@ -35,6 +35,14 @@ curl -H "Authorization: Bearer $API_KEY" -F file=@memo.m4a -F language=en http:/
 curl -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
   -d '{"input":"The build is done."}' http://127.0.0.1:3014/v1/audio/speech -o reply.mp3
 ```
+
+With `"stream_format": "audio"`, speech is sent while it is made, in every format; `pcm` is 16-bit little-endian mono at
+24 kHz, the simplest to play on arrival. Over HTTP/1.1, an answer cut short lacks its last chunk, which HTTP clients
+report as an error. Behind nginx older than 1.29.7, set `proxy_http_version 1.1;` to keep that sign. `sse` is not
+offered: any other value gets the whole file. Four answers at most are streamed at a time, the next ones get the whole
+file; a streamed answer still unread after 10 minutes is cut.
+
+Both audio routes answer with a `Server-Timing` header: waiting and processing times, in milliseconds.
 
 The published image reads aloud with one French voice, `estelle`: a text in another language is read by it too, with a
 French accent, and its numbers and signs are said in French. An image built with `ENGLISH=1` also reads English: name `pocket-tts-french` or `pocket-tts-english` as
