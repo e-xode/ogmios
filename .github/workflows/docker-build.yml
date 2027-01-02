@@ -39,7 +39,7 @@ jobs:
           key=$(openssl rand -hex 32)
           docker run -d --name trial --network none -e API_KEY="$key" "$IMAGE:ci"
           for i in $(seq 60); do docker logs trial 2>&1 | grep -q ' ready on ' && break; sleep 5; done
-          docker exec -i trial python - < smoke.py
+          docker exec -i trial python - < tests/smoke.py
           docker logs trial
           docker image ls "$IMAGE"
 
