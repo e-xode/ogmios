@@ -10,18 +10,18 @@ Python 3.13, the standard library HTTP server, onnx-asr (dictation), Pocket TTS 
 
 | File | Holds |
 | --- | --- |
-| `server.py` | routes, key check, limits, models, audio conversion |
-| `spoken.py` | language of a text, numbers written out in French |
-| `index.html` | the small dictation page |
-| `fetch_*.py` | build-time download of the weights, at pinned revisions |
-| `smoke.py` | the test, run inside a started container |
+| `src/server.py` | routes, key check, limits, models, audio conversion |
+| `src/spoken.py` | language of a text, numbers written out in French |
+| `src/index.html` | the small dictation page |
+| `scripts/fetch_*.py` | build-time download of the weights, at pinned revisions |
+| `tests/smoke.py` | the test, run inside a started container |
 
 ## Commands
 
 ```sh
 docker build -t ogmios:check .
 docker run -d --name ogmios-check --network none -e API_KEY="$(openssl rand -hex 32)" ogmios:check
-docker exec -i ogmios-check python - < smoke.py    # once the log says "ready on"
+docker exec -i ogmios-check python - < tests/smoke.py    # once the log says "ready on"
 ```
 
 The build downloads the models: it needs a few gigabytes of disk and several minutes. Nothing runs outside the image.
@@ -43,12 +43,12 @@ The build downloads the models: it needs a few gigabytes of disk and several min
 - A new dependency, model or voice needs a reason and a pinned version or revision; each model's licence is listed in
   `README.md`.
 - Keep it small: no framework or abstraction the service does not need.
-- A change of behaviour is covered by `smoke.py`.
+- A change of behaviour is covered by `tests/smoke.py`.
 
 ## CI and releases
 
 `main` is protected: every change goes through a pull request, and the `build` check must pass.
 
-`.github/workflows/docker-build.yml` builds the image and runs `smoke.py` with no network on every pull request and push
+`.github/workflows/docker-build.yml` builds the image and runs `tests/smoke.py` with no network on every pull request and push
 to `main`. A tag `vX.Y.Z` also publishes the image to `ghcr.io/e-xode/ogmios`. GitHub hosted runners only; actions are
 pinned by commit SHA.
