@@ -40,8 +40,8 @@ The build downloads the models: it needs a few gigabytes of disk and several min
 
 - English only: code, comments, docs, commits, pull requests. A comment says why, not what.
 - No confidential information: no real host, address, key or recording in code, tests, docs or commits.
-- A new dependency, model or voice needs a reason; weights and packages are pinned, and each model's licence is listed
-  in `README.md`.
+- A new dependency, model or voice needs a reason and a pinned version or revision; each model's licence is listed in
+  `README.md`.
 - Keep it small: no framework or abstraction the service does not need.
 - A change of behaviour is covered by `smoke.py`.
 
