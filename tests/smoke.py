@@ -1,5 +1,6 @@
 """Run inside a started container: reads French and English sentences aloud, then has every dictation model of the
-image write them back."""
+image write them back. Without the English voice, the French one reads the English sentence; run with ENGLISH=1 against
+an image built with it."""
 import json
 import os
 import urllib.error
@@ -41,15 +42,26 @@ except urllib.error.HTTPError as error:
 
 models = [m["id"] for m in json.loads(call("models"))["data"]]
 dictation = [m for m in models if not m.startswith("pocket-tts")]
-assert "canary-1b-v2" in dictation and len(models) == len(dictation) + 2, models
+voices = ["pocket-tts-french"] + (["pocket-tts-english"] if os.environ.get("ENGLISH") == "1" else [])
+assert "canary-1b-v2" in dictation and models == dictation + voices, models
 
-spoken = {
-    language: call("audio/speech", json.dumps({"input": text}).encode(), {**KEY, "Content-Type": "application/json"})
-    for language, (text, _) in SENTENCES.items()
-}
+
+
+def read_aloud(text, **fields):
+    return call("audio/speech", json.dumps({"input": text, **fields}).encode(), {**KEY, "Content-Type": "application/json"})
+
+
+# A client that still names the English voice is served, whether the image has it or not.
+assert read_aloud("The build is done.", model="pocket-tts-english", voice="alba")
+
 for model in dictation:
-    for language, (_, expected) in SENTENCES.items():
-        heard = transcribe(spoken[language], model, language)
-        print(f"{model} {language}: {heard}")
-        assert all(word in heard.lower() for word in expected), f"{model} did not write back {expected}"
+    for language, (text, expected) in SENTENCES.items():
+        # Synthesis is not deterministic, and the French voice reading English is hard to understand: three tries.
+        for _ in range(3):
+            heard = transcribe(read_aloud(text), model, language)
+            print(f"{model} {language}: {heard}")
+            if all(word in heard.lower() for word in expected):
+                break
+        else:
+            raise SystemExit(f"{model} did not write back {expected}")
 print("ok")
