@@ -7,4 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/). The version 
 ### Removed
 
 - The English voice (`alba`) and its model are no longer in the published image: text in English is read by the French
-  voice. An image built with `--build-arg ENGLISH=1` keeps both.
+  voice, hard to understand, and its numbers and signs are said in French. An image built with
+  `--build-arg ENGLISH=1` keeps both.
+- `GET /v1/models` no longer lists `pocket-tts-english`. A request that names it, or the voice `alba`, is still accepted
+  and read by the French voice.

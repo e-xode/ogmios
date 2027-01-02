@@ -35,7 +35,7 @@ curl -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
 ```
 
 The published image reads aloud with one French voice, `estelle`: a text in another language is read by it too, with a
-French accent. An image built with `ENGLISH=1` also reads English: name `pocket-tts-french` or `pocket-tts-english` as
+French accent, and its numbers and signs are said in French. An image built with `ENGLISH=1` also reads English: name `pocket-tts-french` or `pocket-tts-english` as
 `model`, or let the service tell the language from the text.
 
 ## Settings
@@ -70,7 +70,7 @@ Build the image and try it, as the CI does:
 docker build -t ogmios:check .
 docker run -d --name ogmios-check --network none -e API_KEY="$(openssl rand -hex 32)" ogmios:check
 docker logs -f ogmios-check                              # wait for "ready on", then Ctrl-C
-docker exec -i ogmios-check python - < tests/smoke.py
+docker exec -i ogmios-check python - < tests/smoke.py   # add -e ENGLISH=1 for an image built with it
 docker rm -f ogmios-check
 ```
 
